@@ -2050,7 +2050,6 @@ class EventPropCompiler(Compiler):
 
             # If we want to calculate mean-squared error or per-timestep loss
             out_var_name = model.output_var_name
-
             if mse_sce_loss:
                 assert isinstance(pop.neuron.readout, AvgVarExpWeight)
                 ro = pop.neuron.readout
@@ -2063,24 +2062,33 @@ class EventPropCompiler(Compiler):
                 ring_size = self.batch_size * np.prod(pop.shape) * 2 * T
                 genn_model.add_egp("RingOutputLossTerm", "scalar*",
                                 np.empty(ring_size, dtype=np.float32))
+                # Response mask ring: 1 on response timesteps, 0 otherwise.
+                # Needed because Fixation is overwritten by the next batch
+                # before this batch's backward pass runs
+                genn_model.add_egp("RingRespMask", "scalar*",
+                                np.empty(ring_size, dtype=np.float32))
                 reset_v_ring = True
 
                 # (i) softmax initialisation
                 genn_model.add_var("Softmax", "scalar", 0.0,
                                 VarAccess.READ_ONLY_DUPLICATE, reset=False)
 
-                # (iii) AvgVarExpWeight SCE drive (note +=, added on top of the MSE drive)
+                # Response-only exp-weighted readout (reset every trial);
+                # the SCE softmax is computed from this, not the full-window average
+                genn_model.add_var("VRespAvg", "scalar", 0.0)
+
+                # (iii) SCE drive, gated to response timesteps only
                 local_t_scale = 1.0 / (window_end - window_start)
                 sce_code = f"""
                     if(id == YTrueBack) {{
-                        drive += ((1.0 - Softmax) * exp(-(1.0 - (t * {local_t_scale})))) / (num_batch * {window_end - window_start});
+                        drive += respMask * ((1.0 - Softmax) * exp(-(1.0 - (t * {local_t_scale})))) / (num_batch * {window_end - window_start});
                     }}
                     else {{
-                        drive += -Softmax * exp(-(1.0 - (t * {local_t_scale}))) / (num_batch * {window_end - window_start});
+                        drive += respMask * (-Softmax * exp(-(1.0 - (t * {local_t_scale})))) / (num_batch * {window_end - window_start});
                     }}
                 """
 
-                # Backward: (ii) MSE-to-zero from the ring + (iii) windowed SCE
+                # Backward: (ii) MSE-to-zero from the ring + (iii) response-only SCE
                 genn_model.prepend_sim_code(
                     f"""
                     // Backward pass
@@ -2089,25 +2097,28 @@ class EventPropCompiler(Compiler):
                     tsRingReadOffset--;
                     if (Trial > 0) {{
                         const scalar error = RingOutputLossTerm[tsRingOffset + tsRingReadOffset];
+                        const scalar respMask = RingRespMask[tsRingOffset + tsRingReadOffset];
                         drive = {pop_loss.fixation_weight} * error / (num_batch * {T * self.dt});
                         {ro.back_windowed_readout_code(sce_code, T, self.dt)}
                     }}
                     {dynamics_code}
                     """)
 
-                # Forward (ii): error = 0 - V during fixation, 0 otherwise; write every step
                 genn_model.append_sim_code(
                     f"""
                     const unsigned int timestep = (int)round(t / dt);
+                    const bool isResp = (Fixation[(batch * {T}) + timestep] == 0);
                     RingOutputLossTerm[tsRingOffset + tsRingWriteOffset] =
-                        (Fixation[(batch * {T}) + timestep] != 0) ? (0.0 - {out_var_name}) : 0.0;
+                        isResp ? 0.0 : (0.0 - {out_var_name});
+                    RingRespMask[tsRingOffset + tsRingWriteOffset] = isResp ? 1.0 : 0.0;
+                    if (isResp && t >= {window_start} && t < {window_end}) {{
+                        VRespAvg += exp(-((t - {window_start}) * {local_t_scale})) * {self.dt * local_t_scale} * {out_var_name};
+                    }}
                     tsRingWriteOffset++;
                     """)
-
+                # Softmax over the response-only readout
                 compile_state.batch_softmax_populations.append(
-                    (pop, out_var_name + "Avg", "Softmax"))
-
-    
+                    (pop, "VRespAvg", "Softmax"))
             elif self.per_timestep_loss or mse_loss:
                 # Add variables to hold offsets for 
                 # reading and writing ring variables if not yet done for dynamics

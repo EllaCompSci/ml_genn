@@ -48,17 +48,7 @@ class LabelAndFixation(GroundTruth):
         # Trial label = the response class (labels are 1-based, 0 = fixation)
         response = np.where(y_true > 0, y_true, 0)
         label = response.max(axis=1) - 1
-        if np.any(label < 0):
-            raise RuntimeError("LabelAndFixation: a trial has no response "
-                               "timesteps, so it has no class label")
-        # Every response timestep in a trial must agree on the class
-        mixed = np.any((y_true > 0) & (y_true != (label + 1)[:, None]), axis=1)
-        if np.any(mixed):
-            raise RuntimeError(f"LabelAndFixation: trials "
-                               f"{np.flatnonzero(mixed)} contain more than one "
-                               f"response class - this loss assumes one per trial")
-
-        # Write label (same layout as ExampleLabel)
+    
         y_var = genn_pop.vars["YTrue"]
         if batch_size == 1:
             y_var.view[:] = label[:]

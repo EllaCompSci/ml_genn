@@ -10,6 +10,7 @@ from .progress_bar import BatchProgressBar
 from .spike_recorder import SpikeRecorder
 from .var_recorder import VarRecorder
 from .conn_var_recorder import ConnVarRecorder
+from .learning_rate_decay import LRDecay
 from ..utils.module import get_module_classes
 
 default_callbacks = get_module_classes(globals(), Callback)
@@ -18,5 +19,5 @@ __all__ = ["BatchProgressBar", "Callback", "Checkpoint", "ConnVarRecorder",
            "CustomUpdateOnBatchBegin", "CustomUpdateOnBatchEnd", 
            "CustomUpdateOnEpochBegin", "CustomUpdateOnEpochEnd",
            "CustomUpdateOnTimestepBegin", "CustomUpdateOnTimestepEnd",
-           "OptimiserParamSchedule", "SpikeRecorder", "VarRecorder",
+           "OptimiserParamSchedule", "SpikeRecorder", "VarRecorder", "LRDecay"
            "default_callbacks"]
